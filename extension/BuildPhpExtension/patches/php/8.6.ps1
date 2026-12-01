@@ -69,17 +69,31 @@ Get-ChildItem -Path . -Recurse -File -Include $extensions | ForEach-Object {
   $content = $content -creplace '\bZVAL_STRING\(([^,]+),\s*PG\(unserialize_callback_func\)\)', 'ZVAL_STR_COPY($1, PG(unserialize_callback_func))'
   $content = $content.Replace('PG(unserialize_callback_func)[0]', 'ZSTR_VAL(PG(unserialize_callback_func))[0]')
 
+  # Preserve the default SID callbacks for legacy session modules.
+  $content = [regex]::Replace($content, '\bPS_MOD\((\w+)\)', {
+    param($match)
+    $name = $match.Groups[1].Value
+    if ($content -match "\bPS_(?:CREATE|VALIDATE)_SID_FUNC\($name\)") { return $match.Value }
+    return "`"$name`", ps_open_$name, ps_close_$name, ps_read_$name, ps_write_$name, ps_delete_$name, ps_gc_$name, php_session_create_id, php_session_validate_sid, php_session_update_timestamp"
+  })
+
   # Only adapt legacy string uses inside session-open callbacks.
   $session = "(?ms)\bPS_OPEN_FUNC\(\w+\)(?:\s|$comment)*\{(?<body>.*?)^\}"
   $content = [regex]::Replace($content, $session, {
     param($match)
     $body = $match.Groups['body'].Value
     if ($body -notmatch '(?:strlen|strstr|estrdup|estrndup|php_url_parse_ex|memcached_servers_parse)\(save_path\b|\bpath\s*=\s*save_path\s*;') { return $match.Value }
+    $assigned = @([regex]::Matches($body, "$skip|\b(?<name>save_path|session_name)\s*=(?!=)") |
+      Where-Object { $_.Groups['name'].Success } | ForEach-Object { $_.Groups['name'].Value } | Select-Object -Unique)
     $body = [regex]::Replace($body, "(?<keep>$literal|$comment|ZSTR_(?:VAL|LEN)\(\s*(?:save_path|session_name)\s*\))|\b(?<name>save_path|session_name)\b", {
       param($parameter)
       if ($parameter.Groups['keep'].Success) { return $parameter.Value }
+      if ($assigned -contains $parameter.Value) { return "php_session_$($parameter.Value)" }
       return "ZSTR_VAL($($parameter.Value))"
     })
+    foreach ($name in $assigned) {
+      $body = "`n    const char *php_session_$name = ZSTR_VAL($name);" + $body
+    }
     return $match.Value.Substring(0, $match.Groups['body'].Index - $match.Index) + $body + '}'
   })
 
