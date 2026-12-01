@@ -10,16 +10,40 @@ function Set-MsSqlTestEnvironment {
             return
         }
 
+        $compatibleDrives = foreach ($driveLetter in 'C', 'D') {
+            if (!(Test-Path "${driveLetter}:\")) {
+                continue
+            }
+            try {
+                $disk = Get-Partition -DriveLetter $driveLetter | Get-Disk
+            } catch {
+                Write-Warning "Cannot determine the sector size of ${driveLetter}: $_"
+                continue
+            }
+            if ($disk.PhysicalSectorSize -in @(512, 4096)) {
+                $driveLetter
+            }
+        }
+        $driveLetter = $compatibleDrives | Select-Object -First 1
+        if (!$driveLetter) {
+            throw 'Neither C: nor D: has a SQL Server-compatible physical sector size (512 or 4096 bytes).'
+        }
+        $installDir = "${driveLetter}:\SQLServer"
+        Write-Host "Installing SQL Server in $installDir"
+
         $serviceName = 'MSSQL$SQLEXPRESS'
         $installExitCode = $null
         $service = $null
         for($attempt = 1; $attempt -le 3; $attempt++) {
             Write-Host "Installing SQL Server Express (attempt $attempt of 3)..."
-            & choco install sql-server-express -y --no-progress --install-arguments="/SECURITYMODE=SQL /SAPWD=Password12!"
+            & choco install sql-server-express -y --no-progress --install-arguments="/SECURITYMODE=SQL /SAPWD=Password12! /INSTANCEDIR=$installDir /INSTALLSQLDATADIR=$installDir"
             $installExitCode = $LASTEXITCODE
             $service = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
-            if ($service) {
+            if ($service -and $installExitCode -in @(0, 1641, 3010)) {
                 break
+            }
+            if ($service -or (Test-Path $installDir)) {
+                throw "SQL Server Express installation failed in $installDir (choco exit code: $installExitCode)."
             }
 
             if ($attempt -lt 3) {
