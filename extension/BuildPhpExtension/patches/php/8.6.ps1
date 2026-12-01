@@ -9,6 +9,7 @@ $replacements = [ordered]@{
   '\b_zval_get_string_func\b'            = 'zval_get_string_func'
   '\bZVAL_IS_NULL\b'                     = 'Z_ISNULL_P'
   '\bphp_hash_bin2hex\b'                 = 'zend_bin2hex'
+  '\bJSON_G\(\s*error_code\s*\)'         = 'JSON_G(error_details).code'
   '\bzend_parse_parameters_throw\b'      = 'zend_parse_parameters'
   '\bzend_parse_parameters_none_throw\b' = 'zend_parse_parameters_none'
   '\bZEND_PARSE_PARAMS_THROW\b'          = '0'
