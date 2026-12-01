@@ -7,7 +7,7 @@ on:
         description: 'PHP version to test'
         required: true
       test-directories:
-        description: 'Comma or newline-separated test directories'
+        description: 'Test directories separated by commas or newlines, or @configured for the full suite'
         required: true
       arch:
         type: choice
@@ -136,12 +136,17 @@ jobs:
       - name: Run tests
         shell: pwsh
         env:
+          TEST_DIRECTORY: ${{ matrix.directory }}
           DEPS_DIR: ${{ steps.cache-key.outputs.cache-dir }}
           DEPS_CACHE_HIT: ${{ steps.cache-deps.outputs.cache-hit }}
           LIBS_BUILD_RUNS: ${{ inputs.libs-build-runs }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           Import-Module (Join-Path $(pwd).Path '\php\BuildPhp') -Force
+          $selection = @{}
+          if ($env:TEST_DIRECTORY -ne '@configured') {
+            $selection.TestDirectories = @($env:TEST_DIRECTORY)
+          }
           Invoke-PhpTests -PhpVersion '${{ inputs.php-version }}' `
                           -Arch '${{ inputs.arch }}' `
                           -Ts '${{ inputs.ts }}' `
@@ -149,7 +154,7 @@ jobs:
                           -TestType '${{ inputs.test-type }}' `
                           -SourceRepository '${{ inputs.source-repository }}' `
                           -SourceRef '${{ inputs.source-ref }}' `
-                          -TestDirectories '${{ matrix.directory }}' `
+                          @selection `
                           -FailOnError
 
       - name: Upload test results
