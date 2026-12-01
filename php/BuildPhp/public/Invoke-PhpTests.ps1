@@ -93,7 +93,10 @@ function Invoke-PhpTests {
         $Env:Path = "$buildDirectory\phpbin;$Env:Path"
         $Env:TEST_PHP_EXECUTABLE = "$buildDirectory\phpbin\php.exe"
         $Env:TEST_PHPDBG_EXECUTABLE = "$buildDirectory\phpbin\phpdbg.exe"
-        $Env:TEST_PHP_JUNIT = "$buildDirectory\test-$Arch-$Ts-$opcache-$TestType.xml"
+        $testResultFile = Join-Path $currentDirectory "test-$Arch-$Ts-$Opcache-$TestType.xml"
+        $testLogFile = Join-Path $currentDirectory "test-$Arch-$Ts-$Opcache-$TestType.log"
+        Remove-Item -LiteralPath $testResultFile -ErrorAction SilentlyContinue
+        $Env:TEST_PHP_JUNIT = $testResultFile
         $Env:SKIP_IO_CAPTURE_TESTS = 1
         $Env:NO_INTERACTION = 1
         $Env:REPORT_EXIT_STATUS = 1
@@ -114,9 +117,6 @@ function Invoke-PhpTests {
         }
 
         $testTimeout = if ($TestType -eq 'ext') { '300' } else { '120' }
-
-        $testResultFile = "$buildDirectory\test-$Arch-$Ts-$Opcache-$TestType.xml"
-        $testLogFile = "$buildDirectory\test-$Arch-$Ts-$Opcache-$TestType.log"
 
         $params = @(
             "-n",
@@ -156,24 +156,52 @@ function Invoke-PhpTests {
             $params += $workers
         }
 
-        if(Test-Path $testLogFile) {
-            Remove-Item $testLogFile -Force
+        # Give descendants regular output files. A test web server can outlive the
+        # suite and keep a PowerShell pipeline open after run-tests.php has exited.
+        $stdout = Join-Path $buildDirectory 'run-tests.stdout'
+        $stderr = Join-Path $buildDirectory 'run-tests.stderr'
+        $arguments = foreach ($value in $params) {
+            # Start-Process accepts a Windows command line. Preserve quotes, spaces
+            # and trailing backslashes within each supplied argument.
+            if (-not [string]::IsNullOrEmpty($value)) {
+                '"' + (($value -replace '(\\+)(?="|$)', '$1$1') -replace '"', '\"') + '"'
+            }
         }
-
-        & $buildDirectory\phpbin\php.exe @params 2>&1 | Tee-Object -FilePath $testLogFile | Out-Host
-        $testExitCode = $LASTEXITCODE
-
-        if(Test-Path $testResultFile) {
-            Copy-Item $testResultFile $currentDirectory -Force
-        } else {
-            Write-Warning "Test results file was not generated: $testResultFile"
+        $options = @{
+            FilePath = $env:TEST_PHP_EXECUTABLE
+            ArgumentList = $arguments -join ' '
+            WorkingDirectory = (Get-Location).Path
+            RedirectStandardOutput = $stdout
+            RedirectStandardError = $stderr
+            NoNewWindow = $true
+            PassThru = $true
         }
-
-        if(Test-Path $testLogFile) {
-            Copy-Item $testLogFile $currentDirectory -Force
+        $readers = @()
+        $runner = $null
+        $log = [System.IO.File]::CreateText($testLogFile)
+        try {
+            $runner = Start-Process @options
+            foreach ($path in @($stdout, $stderr)) {
+                $stream = [System.IO.File]::Open($path, 'Open', 'Read', 'ReadWrite')
+                $readers += [System.IO.StreamReader]::new($stream)
+            }
+            do {
+                $done = $runner.WaitForExit(500)
+                foreach ($reader in $readers) {
+                    while ($null -ne ($line = $reader.ReadLine())) {
+                        $log.WriteLine($line)
+                        Write-Host $line
+                    }
+                }
+                $log.Flush()
+            } until ($done)
+            $testExitCode = $runner.ExitCode
+        } finally {
+            foreach ($reader in $readers) { $reader.Dispose() }
+            $log.Dispose()
+            if ($null -ne $runner) { $runner.Dispose() }
+            Set-Location $currentDirectory
         }
-
-        Set-Location "$currentDirectory"
 
         if (-not (Test-Path $testResultFile)) {
             throw "PHP test runner did not produce $testResultFile (exit code $testExitCode). See $testLogFile."
