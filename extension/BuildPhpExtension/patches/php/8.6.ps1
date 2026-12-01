@@ -59,6 +59,7 @@ Get-ChildItem -Path . -Recurse -File -Include $extensions | ForEach-Object {
   })
 
   $content = $content -creplace '\bphp_verror\(([^,]+),\s*(?:""|params),', 'php_verror($1,'
+  $content = $content -creplace '\bZEND_LTOA\(([^,]+),\s*([^,]+),\s*(sizeof\([^)]*\)|\w+)\)', '_i64toa_s((zend_long)($1), $2, $3, 10)'
   $content = $content -creplace '\bZ_COPYABLE_P\(([^()]+)\)', '(Z_TYPE_P($1) == IS_ARRAY)'
   $content = $content -creplace '\bzend_parse_parameter\(ZEND_PARSE_PARAMS_QUIET,\s*(\d+),\s*(\w+),\s*"l",\s*(&\w+)\)', '(zend_parse_arg_long($2, $3, NULL, false, $1) ? SUCCESS : FAILURE)'
   $content = $content.Replace('php_stream_wrapper_log_error(wrapper, options,', 'php_stream_wrapper_log_warn(wrapper, NULL, options, Generic,')
