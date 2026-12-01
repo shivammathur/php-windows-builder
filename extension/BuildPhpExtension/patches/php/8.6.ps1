@@ -6,6 +6,7 @@ $replacements = [ordered]@{
   '\bZEND_RESULT_CODE\b'                 = 'zend_result'
   '\bzval_dtor\b'                        = 'zval_ptr_dtor_nogc'
   '\bzval_is_true\b'                     = 'zend_is_true'
+  '\b_zval_get_string_func\b'            = 'zval_get_string_func'
   '\bZVAL_IS_NULL\b'                     = 'Z_ISNULL_P'
   '\bphp_hash_bin2hex\b'                 = 'zend_bin2hex'
   '\bzend_parse_parameters_throw\b'      = 'zend_parse_parameters'
@@ -57,6 +58,7 @@ Get-ChildItem -Path . -Recurse -File -Include $extensions | ForEach-Object {
   })
 
   $content = $content -creplace '\bphp_verror\(([^,]+),\s*(?:""|params),', 'php_verror($1,'
+  $content = $content -creplace '\bZ_COPYABLE_P\(([^()]+)\)', '(Z_TYPE_P($1) == IS_ARRAY)'
   $content = $content -creplace '\bzend_parse_parameter\(ZEND_PARSE_PARAMS_QUIET,\s*(\d+),\s*(\w+),\s*"l",\s*(&\w+)\)', '(zend_parse_arg_long($2, $3, NULL, false, $1) ? SUCCESS : FAILURE)'
   $content = $content.Replace('php_stream_wrapper_log_error(wrapper, options,', 'php_stream_wrapper_log_warn(wrapper, NULL, options, Generic,')
   $content = $content -creplace '\bphp_stream_filter_alloc\(([^,;]+),\s*([^,;]+),\s*(\w+)\)', 'php_stream_filter_alloc($1, $2, $3, PSFS_SEEKABLE_NEVER, PSFS_SEEKABLE_NEVER)'
