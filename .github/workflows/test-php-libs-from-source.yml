@@ -73,20 +73,6 @@ jobs:
         with:
           path: builder
 
-      - name: Scope MSVC C4090 to OPcache hash initialization
-        shell: pwsh
-        run: |
-          $source = 'ext/opcache/zend_accelerator_hash.c'
-          $header = 'ext/opcache/zend_accelerator_hash.h'
-          if (!(Test-Path $header) -or (Get-Content $header -Raw) -notmatch 'atomic_uintptr_t\s+\*hash_table;') { return }
-          $text = [IO.File]::ReadAllText((Resolve-Path $source))
-          $statement = 'memset(accel_hash->hash_table, 0, sizeof(*accel_hash->hash_table)*accel_hash->max_num_entries);'
-          if ($text.Contains($statement)) {
-            # MSVC warns when the C library's void * parameter receives an atomic-qualified pointer.
-            $text = $text.Replace($statement, "#pragma warning(suppress: 4090)`n`t$statement")
-            [IO.File]::WriteAllText((Resolve-Path $source), $text)
-          }
-
       - name: Match PHP source warning policy
         shell: pwsh
         run: |
