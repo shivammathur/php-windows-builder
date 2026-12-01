@@ -40,8 +40,11 @@ function Get-PeclLibraryZip {
     process {
         $olderVs = Get-OlderVsVersion -PhpVersion $PhpVersion
         foreach($vs in ((@($olderVs) + @($VsVersion)) | Sort-Object -Descending)) {
-            $lib_name, $lib_version = ($Library -split '-')[0, 1]
-            $key = $lib_name.toLower() + "-?([0-9].*)-$vs-$Arch\.zip"
+            $lib_name, $lib_version = $Library, $null
+            if ($Library -match '^(.*?)-(\d.*)$') {
+                $lib_name, $lib_version = $matches[1], $matches[2]
+            }
+            $key = [regex]::Escape($lib_name.ToLower()) + "-?([0-9].*)-$vs-$Arch\.zip"
             $options = @()
             $ExtensionSeries.Links | ForEach-Object {
                 if($_.HREF.toLower() -match $key) {
@@ -55,13 +58,14 @@ function Get-PeclLibraryZip {
                         }
                         $options += @{
                             name = ($_.HREF -split ('/') | Select-Object -Last 1)
-                            version = ($versionParts[0] + $suffix)
+                            version = (($versionParts[0] -replace '[a-z]+$', '') + $suffix)
+                            revision = if ($versionParts[1] -match '^\d+$') { [int] $versionParts[1] } else { 0 }
                         }
                     }
                 }
             }
             if($options.Count -gt 0) {
-                $latest = $options | Sort-Object -Property { [version] $_.version } -Descending | Select-Object -First 1
+                $latest = $options | Sort-Object -Property { [version] $_.version }, revision -Descending | Select-Object -First 1
                 return $latest.name
             }
         }
