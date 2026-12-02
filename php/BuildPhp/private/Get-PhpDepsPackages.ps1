@@ -40,10 +40,16 @@ function Get-PhpDepsPackages {
 
         $seriesUrl = "$baseurl/series/packages-$depsPhpVersion-$VsVersion-$Arch-staging.txt"
         Write-Host "Fetching series listing: $seriesUrl"
-        $series = Get-File -Url $seriesUrl
-        $packages = @()
-        if ($series -and $series.Content) {
-            $packages = $series.Content -split "[\r\n]+" | Where-Object { $_ -and $_.Trim().Length -gt 0 }
+        if ($depsPhpVersion -in @('8.7', 'master') -and $VsVersion -eq 'vs18') {
+            $frozen = Join-Path $PSScriptRoot "../config/previous-staging/packages-master-vs18-$Arch-staging.txt"
+            Write-Host "Reading previous SDK series from $frozen for the comparison build."
+            $packages = @(Get-Content -LiteralPath $frozen -ErrorAction Stop)
+        } else {
+            $series = Get-File -Url $seriesUrl
+            $packages = @()
+            if ($series -and $series.Content) {
+                $packages = $series.Content -split "[\r\n]+" | Where-Object { $_ -and $_.Trim().Length -gt 0 }
+            }
         }
 
         $overrideLibraries = @()
