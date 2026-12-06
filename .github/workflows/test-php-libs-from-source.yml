@@ -174,6 +174,7 @@ jobs:
                           -Ts ${{matrix.ts}} `
                           -Opcache ${{matrix.opcache}} `
                           -TestType ${{matrix.test-type}} `
+                          -FailOnError `
                           -SourceRepository '${{ inputs.php-src-repository }}' `
                           -SourceRef '${{ needs.resolve-runner.outputs.source-sha }}'
 
