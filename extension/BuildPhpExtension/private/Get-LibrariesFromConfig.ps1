@@ -119,12 +119,12 @@ Function Get-LibrariesFromConfig {
             $foundItems = @($foundItems | Where-Object {$_ -notmatch "libsasl.*"})
         }
 
-        # For PHP Version 8.0 and 8.1, replace librabbitmq.openssl3 with librabbitmq.openssl1.1
-        if($PhpVersion -match '^8\.[01]') {
-            $foundItems = @($foundItems | ForEach-Object {
-                if($_ -match 'librabbitmq\.openssl3') { $_ -replace 'librabbitmq\.openssl3', 'librabbitmq.openssl1.1' } else { $_ }
-            })
-        }
+        # Only PHP 8.0 and 8.1 need the legacy OpenSSL 1.1 RabbitMQ packages.
+        # Otherwise use the latest unqualified package for the selected toolset.
+        $rabbitmqLibrary = if($PhpVersion -match '^8\.[01](?:\.|$)') { 'librabbitmq.openssl1.1' } else { 'librabbitmq' }
+        $foundItems = @($foundItems | ForEach-Object {
+            $_ -replace '^librabbitmq(?:\.openssl(?:1\.1|3))?(?=-|$)', $rabbitmqLibrary
+        })
 
         # Custom mappings which are not in config.w32
         if($Extension -eq "memcached" -or $Extension -eq "xlswriter") {
