@@ -4,13 +4,18 @@ on:
     inputs:
       libs-build-runs:
         description: Verified Winlibs artifact IDs and digests per lane
-        required: true
+        required: false
+        default: '[]'
+      public-packages:
+        description: Published Winlibs packages and expected SHA-256 values
+        required: false
 permissions:
   contents: read
   actions: read
 
 jobs:
   runtime:
+    if: inputs.public-packages == ''
     name: ARM64 PHP ${{ matrix.php }} ${{ matrix.vs }}
     strategy:
       fail-fast: false
@@ -56,3 +61,52 @@ jobs:
           $ldap = & .\deps\bin\ldapsearch.exe -VV 2>&1 | Out-String
           Write-Host $ldap
           if ($LASTEXITCODE -ne 0 -or $ldap -notmatch 'OpenLDAP 20702') { throw 'OpenLDAP runtime check failed' }
+  downloads:
+    name: Check published Winlibs packages from Windows
+    if: inputs.public-packages != ''
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - name: Check all public ZIPs and PHP SDK series
+        env:
+          PACKAGES: ${{ inputs.public-packages }}
+        shell: python
+        run: |
+          import concurrent.futures, hashlib, json, os, re, urllib.request, urllib.error
+          base = 'https://downloads.php.net/~windows/php-sdk/deps/'
+          packages = json.loads(os.environ['PACKAGES'])
+          assert len(packages) == 33
+          targets = {}
+          for package in packages:
+              filename = package['name']
+              match = re.fullmatch(r'(sqlite3|libsasl|openldap)-[.0-9-]+-(vs1[678])-(x86|x64|arm64)\.zip', filename)
+              library, vs, arch = match.groups()
+              targets[f'{vs}/{arch}/{filename}'] = package['sha']
+              for php in package['php'].split(','):
+                  for series in (['staging','stable'] if php in ('master','8.7') else ['staging']):
+                      key = f'series/packages-{php}-{vs}-{arch}-{series}.txt'
+                      targets.setdefault(key, {})[library] = filename
+          assert len(targets) == 60
+          def inspect(path):
+              expected = targets[path]
+              for canonical in (True, False):
+                  url = base + ('' if canonical else '/') + path
+                  try:
+                      with urllib.request.urlopen(url, timeout=90) as response:
+                          body = response.read()
+                      if isinstance(expected, str):
+                          ok = hashlib.sha256(body).hexdigest() == expected
+                      else:
+                          lines = body.decode().splitlines()
+                          ok = all([x for x in lines if x.startswith(k+'-')] == [v] for k, v in expected.items())
+                      if ok:
+                          print(('Canonical' if canonical else 'Fresh') + ' verified ' + path)
+                          return canonical
+                  except urllib.error.HTTPError as e:
+                      print(f'HTTP {e.code} {path}')
+                  if canonical:
+                      print(f'::warning::Checking a fresh CDN key for {path}')
+              raise RuntimeError(f'Unexpected download for {path}')
+          with concurrent.futures.ThreadPoolExecutor(4) as pool:
+              results = list(pool.map(inspect, targets))
+          print(f'Checked {len(results)} URLs, {sum(results)} on the canonical path')
