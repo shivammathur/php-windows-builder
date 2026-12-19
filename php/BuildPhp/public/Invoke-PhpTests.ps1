@@ -152,6 +152,9 @@ function Invoke-PhpTests {
             $workers = "-j2"
         }
 
+        if ($TestDirectories -like '*.phpt') {
+            $workers = ''
+        }
         if($workers -ne "") {
             $params += $workers
         }

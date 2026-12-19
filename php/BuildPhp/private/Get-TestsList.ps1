@@ -41,6 +41,14 @@ function Get-TestsList {
                     continue
                 }
 
+                if ($path.EndsWith('.phpt')) {
+                    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+                        throw "Missing test $path"
+                    }
+                    $writer.WriteLine((Resolve-Path -LiteralPath $path).Path)
+                    $testsFound++
+                    continue
+                }
                 if (-not (Test-Path -Path $path -PathType Container)) {
                     Write-Host "Skipping missing test directory: $path"
                     continue
