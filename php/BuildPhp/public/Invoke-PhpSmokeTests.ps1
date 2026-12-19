@@ -141,6 +141,13 @@ function Invoke-PhpSmokeTests {
             if(-not $?) {
                 throw "php -i failed for $($zip.Name)"
             }
+
+            foreach ($check in 'sqlite-3.55.0.php', 'openldap-2.7.2.php') {
+                & .\php.exe -c $iniPath (Join-Path $PSScriptRoot "..\tests\$check")
+                if ($LASTEXITCODE -ne 0) {
+                    throw "$check failed for $($zip.Name)"
+                }
+            }
         } finally {
             Pop-Location
         }
