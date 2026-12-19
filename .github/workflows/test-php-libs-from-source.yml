@@ -1,212 +1,73 @@
-name: Build PHP with custom library builds from winlibs/winlib-builder (source)
-run-name: Build PHP from source ${{ inputs.php-src-ref }}
+name: Recheck libgd 1046 on current Windows ARM64 runners
 on:
   workflow_dispatch:
-    inputs:
-      php-src-repository:
-        description: 'php-src repository to source builds and tests from'
-        required: true
-      php-src-ref:
-        description: 'Branch, tag, or SHA in the php-src repository to source builds and tests from'
-        required: true
-      libs-build-runs:
-        description: 'Comma-separated list of GitHub Actions run IDs from winlibs/winlib-builder'
-        required: false
-      sbom:
-        type: choice
-        options: ['true', 'false']
-        description: Add SBOM files to binary archives
-        required: false
-        default: 'true'
-
+permissions:
+  contents: read
 jobs:
-  resolve-runner:
-    runs-on: ubuntu-latest
-    outputs:
-      runner: ${{ steps.resolve.outputs.runner }}
-      source-sha: ${{ steps.resolve.outputs.source-sha }}
-    steps:
-      - name: Checkout PHP source
-        uses: actions/checkout@v6
-        with:
-          repository: ${{ inputs.php-src-repository }}
-          ref: ${{ inputs.php-src-ref }}
-          token: ${{ secrets.GITHUB_TOKEN }}
-          path: php-src
-          fetch-depth: 1
-          sparse-checkout: main/php_version.h
-          sparse-checkout-cone-mode: false
-
-      - name: Resolve runner
-        id: resolve
-        shell: bash
-        run: |
-          read -r major minor < <(awk '/^#define PHP_(MAJOR|MINOR)_VERSION/ { v[++i]=$3 } END { print v[1], v[2] }' php-src/main/php_version.h)
-          runner="$([ "$major" -gt 8 ] || { [ "$major" -eq 8 ] && [ "$minor" -ge 6 ]; } && echo windows-2025-vs2026 || echo windows-2022)"
-          echo "PHP source version: $major.$minor; runner: $runner"
-          echo "runner=$runner" >> "$GITHUB_OUTPUT"
-          echo "source-sha=$(git -C php-src rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-
-  php:
-    needs: resolve-runner
-    strategy:
-      matrix:
-        arch: [x64, x86]
-        ts: [nts, ts]
-    runs-on: ${{ needs.resolve-runner.outputs.runner }}
-    steps:
-      - name: Configure PHP source line endings
-        shell: pwsh
-        run: |
-          git config --global core.autocrlf false
-          git config --global core.eol lf
-
-      - name: Checkout PHP source
-        uses: actions/checkout@v6
-        with:
-          repository: ${{ inputs.php-src-repository }}
-          ref: ${{ needs.resolve-runner.outputs.source-sha }}
-          token: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Checkout
-        uses: actions/checkout@v6
-        with:
-          path: builder
-
-      - name: Match PHP source warning policy
-        shell: pwsh
-        run: |
-          $header = Get-Content main/php_version.h -Raw
-          $major = [regex]::Match($header, '(?m)^#define PHP_MAJOR_VERSION\s+(\d+)')
-          $minor = [regex]::Match($header, '(?m)^#define PHP_MINOR_VERSION\s+(\d+)')
-          if (!$major.Success -or !$minor.Success) { throw 'Cannot determine PHP source version' }
-          if ($major.Groups[1].Value -eq '8' -and [int]$minor.Groups[1].Value -le 4) {
-            $flags = if ('${{ matrix.arch }}' -eq 'x64') { '/W1 /WX' } else { '/W1' }
-          } else {
-            $flags = '/W3 /WX /wd4018 /wd4146 /wd4244 /wd4267'
-          }
-          # Allow untrained PGO targets to fall back to regular optimization (C4961).
-          "CFLAGS=$flags /wd4961" | Out-File -FilePath $env:GITHUB_ENV -Append
-
-      - name: Build
-        uses: ./builder/php
-        with:
-          arch: ${{ matrix.arch }}
-          ts: ${{ matrix.ts }}
-          libs-build-runs: ${{ inputs.libs-build-runs }}
-          sbom: ${{ inputs.sbom }}
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-        env:
-          PHP_BUILD_PROVIDER: "The PHP Group"
-
-  artifacts:
-    runs-on: ubuntu-latest
-    needs: php
-    outputs:
-      artifact-id: ${{ steps.artifacts.outputs.artifact-id }}
-    steps:
-      - name: Upload artifacts
-        uses: actions/upload-artifact/merge@v7
-        id: artifacts
-        with:
-          name: artifacts
-          delete-merged: true
-
-  tests:
-    needs: [resolve-runner, artifacts]
+  gd:
     strategy:
       fail-fast: false
       matrix:
-        arch: [x64, x86]
-        ts: [nts, ts]
-        opcache: [opcache, nocache]
-        test-type: [php, ext]
-    runs-on: ${{ needs.resolve-runner.outputs.runner }}
+        runner: [windows-11-vs2026-arm, windows-11-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 12
     steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-
-      - name: Download artifacts
-        uses: actions/download-artifact@v8
-        id: artifacts
+      - uses: actions/checkout@v6
         with:
-          name: artifacts
-
-      - name: Get Cache Key
-        id: cache-key
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: libgd/libgd
+          ref: master
+          path: original
+          sparse-checkout: |
+            src/gdft.c
+            src/entities.h
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: shivammathur/libgd
+          ref: fix/msvc-arm64-pgo
+          path: patched
+          sparse-checkout: |
+            src/gdft.c
+            src/entities.h
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
+        with:
+          arch: arm64
+      - name: Record actual native tool versions
         shell: pwsh
         run: |
-          $artifactDirectory = $(pwd).Path
-          $zip = Get-ChildItem -Path $artifactDirectory -Filter "php-*.zip" -File |
-            Where-Object { $_.Name -match "^php-(.+?)-(?:nts-)?Win32-v[sc]\d+-${{ matrix.arch }}\.zip$" } |
-            Select-Object -First 1
-          if ($null -eq $zip) {
-            throw "Unable to determine PHP version from build artifacts in $artifactDirectory"
+          "Image $env:ImageOS $env:ImageVersion, Visual Studio $env:VisualStudioVersion, toolset $env:VCToolsVersion"
+          Get-ChildItem "$env:VSINSTALLDIR/VC/Tools/MSVC" -Directory | Select-Object Name
+          $env:PATH = "$env:VCToolsInstallDir/bin/arm64;$env:PATH"
+          Get-Command cl.exe,link.exe,pgomgr.exe | ForEach-Object {
+            "$($_.Source) $($_.FileVersionInfo.FileVersion)"
           }
-          $phpVersion = [regex]::Match($zip.Name, '^php-(.+?)-(?:nts-)?Win32-v[sc]\d+-').Groups[1].Value
-
-          Import-Module (Join-Path $(pwd).Path '\php\BuildPhp') -Force
-          $cacheInfo = Get-DepsCacheInfo -PhpVersion $phpVersion -Arch '${{ matrix.arch }}' -LibsBuildRuns '${{ inputs.libs-build-runs }}' -IncludeDefaultRunsKey
-          Set-Content -Path packages.txt -Value ($cacheInfo.Packages -join "`n")
-          Add-Content -Value "php-version=$phpVersion" -Path $env:GITHUB_OUTPUT
-          Add-Content -Value "cache-key=$($cacheInfo.CacheKey)" -Path $env:GITHUB_OUTPUT
-          Add-Content -Value "cache-dir=$($cacheInfo.CacheDir)" -Path $env:GITHUB_OUTPUT
-
-      - name: Cache Deps
-        id: cache-deps
-        uses: actions/cache@v5
-        with:
-          path: ${{ steps.cache-key.outputs.cache-dir }}
-          key: ${{ steps.cache-key.outputs.cache-key }}-${{ hashFiles('packages.txt') }}
-
-      - name: Test PHP
+          if ($env:VSCMD_ARG_TGT_ARCH -ne 'arm64' -or $env:VSCMD_ARG_HOST_ARCH -ne 'arm64') { throw 'Wrong target or host' }
+          & cl.exe 2>&1
+          git -C original rev-parse HEAD
+          git -C patched rev-parse HEAD
+      - name: Test original shared exit
+        id: original
         shell: pwsh
-        continue-on-error: true
-        env:
-          DEPS_DIR: ${{ steps.cache-key.outputs.cache-dir }}
-          DEPS_CACHE_HIT: ${{ steps.cache-deps.outputs.cache-hit }}
-          LIBS_BUILD_RUNS: ${{ inputs.libs-build-runs }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          Import-Module (Join-Path $(pwd).Path '\php\BuildPhp') -Force
-          Invoke-PhpTests -PhpVersion ${{ steps.cache-key.outputs.php-version }} `
-                          -Arch ${{matrix.arch}} `
-                          -Ts ${{matrix.ts}} `
-                          -Opcache ${{matrix.opcache}} `
-                          -TestType ${{matrix.test-type}} `
-                          -FailOnError `
-                          -SourceRepository '${{ inputs.php-src-repository }}' `
-                          -SourceRef '${{ needs.resolve-runner.outputs.source-sha }}'
-
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v7
+        run: ./diagnostics/gd-recheck.ps1 original
+      - name: Test PR 1046 separate exits
+        if: success() || failure()
+        shell: pwsh
+        run: ./diagnostics/gd-recheck.ps1 patched
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: test-results-${{matrix.arch}}-${{matrix.ts}}-${{matrix.opcache}}-${{matrix.test-type}}
-          path: test-${{matrix.arch}}-${{matrix.ts}}-${{matrix.opcache}}-${{matrix.test-type}}.xml
+          name: gd-${{ matrix.runner }}
+          path: |
+            evidence/*/*.log
+            evidence/*/*.c
+            evidence/*/*.h
+            evidence/*/*.json
+            evidence/*/*.exe
           if-no-files-found: error
-
-  smoke-tests:
-    strategy:
-      matrix:
-        arch: [x64, x86]
-        ts: [nts, ts]
-    runs-on: ${{ needs.resolve-runner.outputs.runner }}
-    needs: [resolve-runner, artifacts]
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-
-      - name: Download artifacts
-        uses: actions/download-artifact@v8
-        with:
-          name: artifacts
-          path: artifacts
-
-      - name: Smoke test PHP builds
-        shell: pwsh
-        run: |
-          Import-Module (Join-Path $(pwd).Path '\php\BuildPhp') -Force
-          Invoke-PhpSmokeTests -ArtifactsDirectory (Join-Path $(pwd).Path 'artifacts') `
-                               -Arch ${{matrix.arch}} `
-                               -Ts ${{matrix.ts}}
+          retention-days: 14
