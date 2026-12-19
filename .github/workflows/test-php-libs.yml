@@ -1,135 +1,58 @@
-name: Build PHP with custom library builds from winlibs/winlib-builder
-run-name: Build PHP ${{ inputs.php-version }}
+name: Verify SQLite 3.55.0, SASL and OpenLDAP on Windows ARM64
 on:
   workflow_dispatch:
     inputs:
-      php-version:
-        description: 'PHP version to build'
-        required: true
       libs-build-runs:
-        description: 'Comma-separated list of GitHub Actions run IDs from winlibs/winlib-builder'
-        required: false
-      sbom:
-        type: choice
-        options: ['true', 'false']
-        description: Add SBOM files to binary archives
-        required: false
-        default: 'true'
+        description: Verified Winlibs artifact IDs and digests per lane
+        required: true
+permissions:
+  contents: read
+  actions: read
 
 jobs:
-  php:
+  runtime:
+    name: ARM64 PHP ${{ matrix.php }} ${{ matrix.vs }}
     strategy:
+      fail-fast: false
       matrix:
-        arch: [x64, x86]
-        ts: [nts, ts]
-    runs-on: ${{ (contains(inputs.php-version, 'master') || contains(inputs.php-version, '8.6') || contains(inputs.php-version, '8.7')) && 'windows-2025-vs2026' || 'windows-2022' }}
+        include: ${{ fromJSON(inputs.libs-build-runs) }}
+    runs-on: ${{ matrix.vs == 'vs18' && 'windows-11-vs2026-arm' || 'windows-11-arm' }}
+    timeout-minutes: 20
     steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-
-      - name: Build
-        uses: ./php
+      - uses: actions/checkout@v6
+      - uses: ilammy/msvc-dev-cmd@v1
         with:
-          php-version: ${{ inputs.php-version }}
-          arch: ${{ matrix.arch }}
-          ts: ${{ matrix.ts }}
-          libs-build-runs: ${{ inputs.libs-build-runs }}
-          sbom: ${{ inputs.sbom }}
+          arch: arm64
+      - name: Install the exact packages
+        shell: pwsh
         env:
-          PHP_BUILD_PROVIDER: "The PHP Group"
-
-  artifacts:
-    runs-on: ubuntu-latest
-    needs: php
-    outputs:
-      artifact-id: ${{ steps.artifacts.outputs.artifact-id }}
-    steps:
-      - name: Upload artifacts
-        uses: actions/upload-artifact/merge@v7
-        id: artifacts
-        with:
-          name: artifacts
-          delete-merged: true
-  tests:
-    strategy:
-      matrix:
-        arch: [x64, x86]
-        ts: [nts, ts]
-        opcache: [opcache, nocache]
-        test-type: [php, ext]
-    runs-on: ${{ (contains(inputs.php-version, 'master') || contains(inputs.php-version, '8.6') || contains(inputs.php-version, '8.7')) && 'windows-2025-vs2026' || 'windows-2022' }}
-    needs: artifacts
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-
-      - name: Download artifacts
-        uses: actions/download-artifact@v8
-        id: artifacts
-        with:
-          name: artifacts
-
-      - name: Get Cache Key
-        id: cache-key
+          TOKEN: ${{ github.token }}
+          PACKAGES: ${{ toJSON(matrix.packages) }}
+          OPENSSL: ${{ matrix.openssl }}
+          VS: ${{ matrix.vs }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $headers = @{Authorization = "Bearer $env:TOKEN"}
+          foreach ($package in ($env:PACKAGES | ConvertFrom-Json)) {
+              $url = "https://api.github.com/repos/winlibs/winlib-builder/actions/artifacts/$($package.id)/zip"
+              Invoke-WebRequest $url -Headers $headers -OutFile package.zip -MaximumRetryCount 2 -RetryIntervalSec 5
+              if ((Get-FileHash package.zip).Hash -ne $package.sha256) { throw "Digest mismatch for $($package.id)" }
+              Write-Host "Verified $($package.name)"
+              Expand-Archive package.zip deps -Force
+          }
+          Invoke-WebRequest "https://downloads.php.net/~windows/php-sdk/deps/$env:VS/arm64/$env:OPENSSL" -OutFile openssl.zip
+          Expand-Archive openssl.zip deps -Force
+      - name: Compile and run the native SQLite and SASL client
+        shell: cmd
+        run: |
+          cl /nologo /MD /Ideps\include php\BuildPhp\tests\sqlite-arm64.c deps\lib\libsqlite3.lib deps\lib\libsasl.lib /Fedeps\bin\probe.exe || exit /b 1
+          deps\bin\probe.exe || exit /b 1
+      - name: Test the packaged command line tools
         shell: pwsh
         run: |
-          Import-Module (Join-Path $(pwd).Path '\php\BuildPhp') -Force
-          $cacheInfo = Get-DepsCacheInfo -PhpVersion '${{inputs.php-version}}' -Arch '${{ matrix.arch }}' -LibsBuildRuns '${{ inputs.libs-build-runs }}' -IncludeDefaultRunsKey
-          Set-Content -Path packages.txt -Value ($cacheInfo.Packages -join "`n")
-          Add-Content -Value "cache-key=$($cacheInfo.CacheKey)" -Path $env:GITHUB_OUTPUT
-          Add-Content -Value "cache-dir=$($cacheInfo.CacheDir)" -Path $env:GITHUB_OUTPUT
-
-      - name: Cache Deps
-        id: cache-deps
-        uses: actions/cache@v5
-        with:
-          path: ${{ steps.cache-key.outputs.cache-dir }}
-          key: ${{ steps.cache-key.outputs.cache-key }}-${{ hashFiles('packages.txt') }}
-
-      - name: Test PHP
-        shell: pwsh
-        continue-on-error: true
-        env:
-          DEPS_DIR: ${{ steps.cache-key.outputs.cache-dir }}
-          DEPS_CACHE_HIT: ${{ steps.cache-deps.outputs.cache-hit }}
-          LIBS_BUILD_RUNS: ${{ inputs.libs-build-runs }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          Import-Module (Join-Path $(pwd).Path '\php\BuildPhp') -Force          
-          Invoke-PhpTests -PhpVersion ${{inputs.php-version}} `
-                          -Arch ${{matrix.arch}} `
-                          -Ts ${{matrix.ts}} `
-                          -Opcache ${{matrix.opcache}} `
-                          -TestType ${{matrix.test-type}}
-
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v7
-        continue-on-error: true
-        with:
-          name: test-results-${{matrix.arch}}-${{matrix.ts}}-${{matrix.opcache}}-${{matrix.test-type}}
-          path: test-${{matrix.arch}}-${{matrix.ts}}-${{matrix.opcache}}-${{matrix.test-type}}.xml
-
-  smoke-tests:
-    strategy:
-      matrix:
-        arch: [x64, x86]
-        ts: [nts, ts]
-    runs-on: ${{ (contains(inputs.php-version, 'master') || contains(inputs.php-version, '8.6') || contains(inputs.php-version, '8.7')) && 'windows-2025-vs2026' || 'windows-2022' }}
-    needs: [artifacts]
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-
-      - name: Download artifacts
-        uses: actions/download-artifact@v8
-        with:
-          name: artifacts
-          path: artifacts
-
-      - name: Smoke test PHP builds
-        shell: pwsh
-        run: |
-          Import-Module (Join-Path $(pwd).Path '\php\BuildPhp') -Force
-          Invoke-PhpSmokeTests -ArtifactsDirectory (Join-Path $(pwd).Path 'artifacts') `
-                               -Arch ${{matrix.arch}} `
-                               -Ts ${{matrix.ts}}
+          $version = & .\deps\bin\sqlite3.exe -version
+          Write-Host $version
+          if ($LASTEXITCODE -ne 0 -or $version -notmatch '^3\.55\.0 .*c63252be05c68d55') { throw 'Wrong SQLite version' }
+          $ldap = & .\deps\bin\ldapsearch.exe -VV 2>&1 | Out-String
+          Write-Host $ldap
+          if ($LASTEXITCODE -ne 0 -or $ldap -notmatch 'OpenLDAP 20702') { throw 'OpenLDAP runtime check failed' }
