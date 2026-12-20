@@ -61,48 +61,56 @@ function get_extension() {
   fi
 }
 
-function compare_versions_using_composer() {
-  local directory=$1
-  local composer_json=$2
-  SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" &> /dev/null && pwd )"
-  vs_json="$SCRIPT_DIR"/../config/vs.json
-  php_versions=$(jq -r 'to_entries | map(select(.value.dev != true)) | map(.key) | join(",")' "$vs_json")
-  constraint=$(jq -r .require.php "$composer_json")
-  php "$SCRIPT_DIR"/semver/semver.phar composer.json "$constraint" "$php_versions"
-}
+function get_extension_metadata() {
+  local directory=$1 composer_json package_xml
+  if ! get_extension "$directory" > /dev/null 2>&1; then
+    echo "Could not fetch the extension source" >&2
+    return 1
+  fi
 
-function compare_versions_using_package_xml() {
-  local directory=$1
-  local package_xml=$2
-  SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" &> /dev/null && pwd )"
-  vs_json="$SCRIPT_DIR"/../config/vs.json
-  php_versions=$(jq -r 'to_entries | map(select(.value.dev != true)) | map(.key) | join(",")' "$vs_json")
-  php "$SCRIPT_DIR"/semver/semver.phar package.xml "$package_xml" "$php_versions"
-}
+  # Prefer the extension's own metadata over nested examples and dependencies.
+  if [[ -f "$directory/composer.json" ]] && jq -e '.type == "php-ext"' "$directory/composer.json" >/dev/null; then
+    echo "$directory/composer.json"
+    return
+  fi
+  while IFS= read -r composer_json; do
+    if jq -e '.type == "php-ext"' "$composer_json" >/dev/null; then
+      echo "$composer_json"
+      return
+    fi
+  done < <(find "$directory" -mindepth 2 -type f -name composer.json ! -path '*/vendor/*')
 
-function get_package_json() {
-  local directory=$1
-  package_xmls=$(find "$directory" -name 'package*.xml')
-  for file in $package_xmls; do
-    grep -q '<php>' "$file" && echo "$file" && break
-  done
+  while IFS= read -r package_xml; do
+    if grep -q '<php>' "$package_xml"; then
+      echo "$package_xml"
+      return
+    fi
+  done < <(find "$directory" -type f -name 'package*.xml')
+
+  echo "No composer.json with type php-ext or package.xml found" >&2
+  return 1
 }
 
 function get_php_versions() {
-  directory=$(mktemp -d)
-
-  get_extension "$directory" > /dev/null 2>&1
-
-  composer_json="$(find "$directory" -name composer.json -exec sh -c 'jq -e ".type == \"php-ext\"" "$1" >/dev/null && echo "$1"' sh {} \; | head -n 1)"
-  package_xml=$(get_package_json "$directory")
-  if [ -n "$composer_json" ]; then
-    compare_versions_using_composer "$directory" "$composer_json"
-    rm -rf "$directory"
-  elif [ -n "$package_xml" ]; then
-    compare_versions_using_package_xml "$directory" "$package_xml"
-    rm -rf "$directory"
+  local metadata=$1 php_versions=$2 constraint script_dir
+  script_dir="$(dirname "${BASH_SOURCE[0]}")"
+  if [[ "$metadata" == */composer.json ]]; then
+    constraint=$(jq -r '.require.php // "*"' "$metadata")
+    php "$script_dir"/semver/semver.phar composer.json "$constraint" "$php_versions"
   else
-    echo "No composer.json with type php-ext or package.xml found"
-    exit 1
+    php "$script_dir"/semver/semver.phar package.xml "$metadata" "$php_versions"
   fi
+}
+
+# Skip all package lookups unless the extension declares a versioned library.
+function get_incompatible_targets() {
+  local composer_json=$1 requirements
+  shift
+  requirements=$(jq -c '(.require // {}) | with_entries(
+    select((.key | startswith("lib-")) and (.value | type == "string") and .value != "*") |
+    .key |= ltrimstr("lib-")
+  )' "$composer_json") || return 1
+  [[ "$requirements" != '{}' ]] || return 0
+
+  php "$(dirname "${BASH_SOURCE[0]}")/library-versions.php" "$requirements" "$@"
 }

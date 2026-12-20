@@ -152,6 +152,8 @@ By default, the `extension-matrix` action will use the PHP versions defined in t
 
 If the `php-version-list` input is not provided, it will use the PHP versions required in the `composer.json` file.
 
+If you declare [system library dependencies](https://github.com/php/pie/blob/HEAD/docs/extension-maintainers.md#system-library-dependencies) as `lib-*` entries in the `require` section of `composer.json`, the action can automatically skip Windows builds that use incompatible library versions.
+
 It will also check if a GitHub hosted Windows runner is available with the required Visual Studio version to build the extension for the PHP version or try to install it. To override this for building the extension for older PHP versions, you will have to set the input `allow-old-php-versions` to `true` and add self-hosted Windows runners as specified in the table below.
 
 | PHP Version  | Visual Studio Version | Windows Runner Labels              |
